@@ -5,3 +5,4 @@
 - 布局用 Row/Column/Expanded/Padding 等基础组件；列表用 ListView.builder。
 - 颜色写为 Color(0xFF......)，必须来自 DSL token；文本用 overflow/maxLines 处理超长。
 - 不写网络请求与状态管理库，只还原界面。
+- 素材图：Image.network('DSL 的 imageUrl 值', fit: BoxFit.cover, width: double.infinity, height: double.infinity)，禁止改成 Icon 或容器占位。

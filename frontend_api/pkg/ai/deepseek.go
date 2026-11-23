@@ -2,8 +2,8 @@ package ai
 
 import "time"
 
-// DeepSeekModel DeepSeek 默认模型名
-const DeepSeekModel = "deepseek-v4-flash"
+// DeepSeekModel DeepSeek 默认模型名（V4.1 Flash，原生支持图片输入）
+const DeepSeekModel = "deepseek-flash"
 
 // NewDeepSeek 创建 DeepSeek 客户端
 // 使用前需在 config.yaml 中配置 deepseek 模型的 api_key 和 endpoint

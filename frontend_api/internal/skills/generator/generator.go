@@ -2,6 +2,7 @@ package generator
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,24 @@ func GeneratorFunc(target string, client ai.Client) Skill {
 	default:
 		return NewFlutterSkill(client)
 	}
+}
+
+// buildUserContent 拼装生成请求的 user 消息：
+// 无图片时返回纯文本（兼容纯文本模型）；有图片时返回多模态 content。
+// 图片是 workflow 已压缩好的 data URL，需模型支持视觉输入（如 deepseek-flash）。
+func buildUserContent(gi Input) interface{} {
+	text := fmt.Sprintf("Platform: %s\nOptions: %v\nComponentLib: %s\nDSL:\n%s", gi.Platform, gi.Options, gi.ComponentLib, gi.DSL)
+	parts := make([]ai.ContentPart, 0, len(gi.Images)+1)
+	parts = append(parts, ai.TextPart(text))
+	for _, img := range gi.Images {
+		if strings.TrimSpace(img) != "" {
+			parts = append(parts, ai.ImagePart(img))
+		}
+	}
+	if len(parts) == 1 {
+		return text
+	}
+	return parts
 }
 
 // ═══════════════════════════════════════════════

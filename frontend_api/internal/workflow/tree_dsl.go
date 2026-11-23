@@ -5,6 +5,7 @@ import (
 	"frontend_api/internal/model"
 	"math"
 	"sort"
+	"strings"
 )
 
 // ═══════════════════════════════════════════════
@@ -60,9 +61,17 @@ func BuildPageDSL(img model.ImageItem) (string, bool) {
 		cw, ch = maxExtent(img.Tree)
 	}
 
+	// 素材索引：节点只存 assetId，这里补成生成侧可用的图片信息
+	assetByID := make(map[string]model.AttachedAsset, len(img.AttachedAssets))
+	for _, a := range img.AttachedAssets {
+		if a.AssetID != "" && a.URL != "" {
+			assetByID[a.AssetID] = a
+		}
+	}
+
 	comps := make([]map[string]any, 0, len(img.Tree))
 	for _, n := range img.Tree {
-		comps = append(comps, nodeToComponent(n))
+		comps = append(comps, nodeToComponent(n, assetByID))
 	}
 
 	name := img.PageName
@@ -92,7 +101,7 @@ func BuildPageDSL(img model.ImageItem) (string, bool) {
 // nodeToComponent 递归把树节点映射为 DSL 组件。
 // 对齐 analyze.txt 的必备键（type/id/text/position/children），
 // 并附带 region/layout/desc/styleHints/behavior 供生成模型参考。
-func nodeToComponent(n model.UINode) map[string]any {
+func nodeToComponent(n model.UINode, assets map[string]model.AttachedAsset) map[string]any {
 	comp := map[string]any{
 		"type": componentType(n),
 		"id":   componentID(n),
@@ -119,9 +128,20 @@ func nodeToComponent(n model.UINode) map[string]any {
 	if n.Behavior != "" {
 		comp["behavior"] = n.Behavior
 	}
-	// 关联附图素材：生成方能从所属图片的 attached_assets 里按 assetId 取到可用图片
+	// 关联附图素材：直接给出图片字段，生成方无需再按 assetId 反查。
+	// imageUrl 是短 token，生成后由 ResolveAssetTokens 换成真实 COS 地址，
+	// 避免模型抄写长 URL 时截断或改写。
 	if n.AssetID != "" {
 		comp["assetId"] = n.AssetID
+		if a, ok := assets[n.AssetID]; ok {
+			comp["imageUrl"] = assetURLToken(a.AssetID)
+			if a.Label != "" {
+				comp["imageAlt"] = a.Label
+			}
+			if a.Width > 0 && a.Height > 0 {
+				comp["imageSize"] = map[string]any{"width": a.Width, "height": a.Height}
+			}
+		}
 	}
 	// 页面跳转：目标 page_id，生成方应译为 data-nav 属性（多页 App 模式）
 	if n.LinkTo != "" {
@@ -130,11 +150,32 @@ func nodeToComponent(n model.UINode) map[string]any {
 	if len(n.Children) > 0 {
 		kids := make([]map[string]any, 0, len(n.Children))
 		for _, c := range n.Children {
-			kids = append(kids, nodeToComponent(c))
+			kids = append(kids, nodeToComponent(c, assets))
 		}
 		comp["children"] = kids
 	}
 	return comp
+}
+
+// assetURLToken 素材地址占位符：DSL 交给生成模型时只放短 token，
+// 生成 / 展示前由 ResolveAssetTokens 统一还原为真实地址。
+func assetURLToken(assetID string) string {
+	return "__ASSET_URL_" + assetID + "__"
+}
+
+// ResolveAssetTokens 把文本中的素材占位符替换为真实地址；未知 token 原样保留。
+// 对生成代码与最终入库 DSL 都要执行一次（模型只见过 token）。
+func ResolveAssetTokens(text string, assets []model.AttachedAsset) string {
+	if text == "" || len(assets) == 0 {
+		return text
+	}
+	for _, a := range assets {
+		if a.AssetID == "" || a.URL == "" {
+			continue
+		}
+		text = strings.ReplaceAll(text, assetURLToken(a.AssetID), a.URL)
+	}
+	return text
 }
 
 // componentType 决定 DSL type：≥2 级元素类型（component）优先，其次顶层区域枚举，最后 container。

@@ -39,6 +39,8 @@ ai:
       name: "DeepSeek V4"
       api_key: "sk-fbb6a803f2d74638a186a90134ad0983"
       endpoint: "https://api.deepseek.com/chat/completions"
+      # 模型名：deepseek-flash（V4.1 Flash）支持图片输入；留空则用代码默认值
+      model: "deepseek-flash"
       enabled: true
       max_retries: 3
       timeout: 180

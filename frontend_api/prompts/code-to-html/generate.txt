@@ -13,6 +13,7 @@
 1. SOURCE_CODE — AI 生成的源代码（可能是 Flutter/Dart、React/JSX 或 Vue SFC）
 2. FRAMEWORK — 框架类型（flutter / react / vue3）
 3. SCREENSHOTS — 原始设计稿图片 URL（可选，用于参考视觉效果）
+4. DSL — 结构化描述，含 components 的 imageUrl（真实素材图片地址）
 
 ## 输出要求
 
@@ -30,7 +31,9 @@
 - 使用 flexbox 布局
 - 字体使用 `-apple-system, BlinkMacSystemFont` 等系统字体
 - 色彩、间距、圆角尽量与源代码的设计意图一致
-- 图片占位可使用 `background-color` + 文字标注代替
+- 占位图：只有源代码里没有真实图片地址的图片才用 `background-color` + 文字标注代替
+- 真实图片：SOURCE_CODE 或 DSL 中出现 http/https 图片地址（imageUrl / img src / Image.network / background-image）时，必须原样保留完整 URL，禁止改成占位块、禁止截断或改写
+- 图片按原区域裁切填充（`object-fit: cover`），不要拉伸变形；素材地址只能从输入复制，禁止编造
 - 深色/浅色主题与源代码一致
 - 内容容器使用 `flex: 1` + `overflow-y: auto` 防止溢出
 
@@ -40,6 +43,7 @@
 - **禁止使用 `*` 全局选择器**（如 `*{margin:0}`），会污染宿主页面
 - **不要在最外层容器上设 `height: 100%`**，内容已处于 flex 容器中
 - 不要使用外部 CDN 资源（字体、图标库等），用 Unicode 符号代替图标
+- SCREENSHOTS 的设计稿地址只用于参考视觉，不要把设计稿地址写进页面
 - 所有 class 名加 `cth-` 前缀避免与宿主页面的 class 冲突
 - 内容容器不要设固定高度，使用 `flex: 1` + `overflow-y: auto` 自适应
 

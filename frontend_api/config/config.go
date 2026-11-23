@@ -87,6 +87,7 @@ type AILoggingConfig struct {
 type AIModelYAMLItem struct {
 	Provider   string `mapstructure:"provider"`
 	Name       string `mapstructure:"name"`
+	Model      string `mapstructure:"model"` // 显式模型名（如 deepseek-flash）；空则用 provider 默认
 	APIKey     string `mapstructure:"api_key"`
 	Endpoint   string `mapstructure:"endpoint"`
 	Enabled    bool   `mapstructure:"enabled"`

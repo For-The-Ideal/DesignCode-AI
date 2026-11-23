@@ -332,6 +332,9 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 		}
 		w.progressTo(ctx, task, visionStep, segStart, dslEnd, multiPage)
 
+		// 素材地址还原：DSL 交给模型的是短 token，质量检查 / 预览 / 入库都用真实地址
+		resolvedDSL := ResolveAssetTokens(dsl, page.AttachedAssets)
+
 		// ── 3. 代码生成：每页只带自己的图片 ──
 		w.pushProgress(task, pageGenStep, dslEnd)
 		pageImages := make([]string, 0, 1)
@@ -359,6 +362,13 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 		out := genOutput.(generator.Output)
 		// 清洗 markdown 代码块包裹 (```dart ... ``` → 纯代码)
 		out.Code = cleanCodeBlock(out.Code)
+		// 素材地址还原：模型只引用短 token，这里换成真实 COS 地址，
+		// 否则入库代码与 HTML 预览都拿不到图片。
+		codeBefore := out.Code
+		out.Code = ResolveAssetTokens(out.Code, page.AttachedAssets)
+		if len(page.AttachedAssets) > 0 && codeBefore == out.Code {
+			w.log.Warn(fmt.Sprintf("[Workflow] 页面 %s 生成代码未引用关联素材（%d 张），请检查提示词或模型输出", page.PageID, len(page.AttachedAssets)))
+		}
 		// 空结果拦截：模型偶尔会因思维链(reasoning_content)吃满 max_tokens 而返回空 content。
 		// 此时不得当作成功入库（否则出现 code="" 的 success 记录），直接判失败并退积分。
 		if strings.TrimSpace(out.Code) == "" {
@@ -370,7 +380,7 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 
 		// 确定性质量检查：规则编号与 prompts/*/generate.txt 的硬性规则一一对应。
 		// 只做扫描与标记，不阻断生成（fail 由前端展示，不在这里回滚任务）。
-		report := quality.Scan(out.Code, task.Target, dsl, task.ComponentLib)
+		report := quality.Scan(out.Code, task.Target, resolvedDSL, task.ComponentLib)
 		if report.Status != "pass" {
 			w.log.Infof("[Workflow] 页面 %s 质量检查: %s (%d/%d 通过)", page.PageID, report.Status, report.Passed, report.Total)
 		}
@@ -392,7 +402,7 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 		htmlOutput, herr := w.codeToHtmlSkill.Execute(ctx, code_to_html.Input{
 			SourceCode: out.Code,
 			Framework:  task.Target,
-			DSL:        dsl,
+			DSL:        resolvedDSL,
 			Images:     page.URL,
 		})
 		htmlTicked := stopHTML()
@@ -410,7 +420,7 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 			PageID:        page.PageID,
 			PageName:      page.PageName,
 			Route:         route,
-			DSL:           dsl,
+			DSL:           resolvedDSL,
 			Code:          out.Code,
 			Preview:       previewHTML,
 			Status:        "success",

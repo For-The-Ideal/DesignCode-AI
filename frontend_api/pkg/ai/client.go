@@ -319,6 +319,11 @@ func SelectClient(capability string) (Client, error) {
 			if timeout <= 0 {
 				timeout = 60 * time.Second
 			}
+			// 配置显式指定模型名时优先（如 deepseek-flash 才能接收图片输入），
+			// 所有 provider 都走同一套 OpenAI 兼容客户端。
+			if m.Model != "" {
+				return NewClientWithOptions(m.Endpoint, m.APIKey, m.Model, timeout, m.MaxRetries), nil
+			}
 			switch m.Provider {
 			case "deepseek":
 				return NewDeepSeekWithOptions(m.APIKey, m.Endpoint, timeout, m.MaxRetries), nil

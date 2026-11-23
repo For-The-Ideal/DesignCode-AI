@@ -38,7 +38,7 @@ func (s *FlutterSkill) Execute(ctx context.Context, input interface{}) (interfac
 		return nil, fmt.Errorf("flutter: 输入类型错误")
 	}
 
-	s.logger.Infof("[FlutterSkill] 开始生成 Flutter 代码, DSL length=%d", len(gi.DSL))
+	s.logger.Infof("[FlutterSkill] 开始生成 Flutter 代码, DSL length=%d, images=%d", len(gi.DSL), len(gi.Images))
 
 	prompt := s.loadPrompt()
 	if prompt == "" {
@@ -48,7 +48,7 @@ func (s *FlutterSkill) Execute(ctx context.Context, input interface{}) (interfac
 
 	messages := []ai.Message{
 		{Role: "system", Content: prompt},
-		{Role: "user", Content: fmt.Sprintf("Platform: %s\nOptions: %v\nComponentLib: %s\nDSL:\n%s", gi.Platform, gi.Options, gi.ComponentLib, gi.DSL)},
+		{Role: "user", Content: buildUserContent(gi)},
 	}
 
 	content, err := generateWithContinuation(ctx, s.aiClient, "flutter", messages, s.logger.Infof)
