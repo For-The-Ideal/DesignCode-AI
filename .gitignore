@@ -1,5 +1,5 @@
-# 运行时配置（含真实密钥，绝不入库；模板见 frontend_api/config.example.yaml）
-# 生产环境的真实配置放在服务器 /etc/designcode/config.prod.yaml（chmod 600）
+# 运行时配置（含真实密钥，绝不入库）
+# 生产环境真实配置在服务器 /etc/designcode/config.prod.yaml（chmod 600）
 frontend_api/config.dev.yaml
 frontend_api/config.prod.yaml
 
