@@ -1,13 +1,19 @@
 # ═══════════════════════════════════════════════════════════════════
-#  开发环境配置（本地开发：APP_ENV 未设置或非 prod 时加载本文件）
-#  生产环境请使用 config.prod.yaml（APP_ENV=prod 时加载）
+#  配置模板（入库存档版，不含任何真实密钥）
+#
+#  这个文件只是「结构说明」，不会被程序直接加载。用法：
+#    本地开发：cp config.example.yaml config.dev.yaml  → 填上自己的 key
+#    生产环境：服务器维护 /etc/designcode/config.prod.yaml（chmod 600）
+#              systemd 用 APP_CONFIG_PATH 指向它，仓库里不再存放真实配置
+#
+#  规则：任何带真实密钥的 yaml 都不许提交（.gitignore 已拦截）
 # ═══════════════════════════════════════════════════════════════════
 
 # ── MySQL 数据库 ──────────────────────────────────────────────────
 mysql:
   # 连接串：用户名:密码@tcp(地址:端口)/库名?charset=utf8mb4&parseTime=True&loc=Local
   # parseTime=True 必须保留（时间字段才能映射为 time.Time）
-  dsn: "root:123456@tcp(127.0.0.1:3306)/design_code_ai?charset=utf8mb4&parseTime=True&loc=Local"
+  dsn: "root:YOUR_DB_PASSWORD@tcp(127.0.0.1:3306)/design_code_ai?charset=utf8mb4&parseTime=True&loc=Local"
 
 # ── HTTP 服务 ─────────────────────────────────────────────────────
 server:
@@ -18,7 +24,8 @@ server:
   # 后端监听端口（Nginx 反向代理到此处，生产为 :8888）
   port: ":8888"
   # JWT 签名密钥：登录 token 的签发/校验密钥，泄露等于所有人可伪造登录
-  jwt_secret: "design_code_ai_secret_key"
+  # 必须填写（为空时程序拒绝启动），建议 32 位以上随机字符串
+  jwt_secret: ""
   # 管理员邮箱白名单：命中才能调用 /api/v1/admin/*（为空时全部拒绝，安全默认）
   # 示例：["admin@qq.com", "ops@163.com"]
   admin_emails: []
@@ -32,7 +39,6 @@ queue:
   type: "memory"
   # 单用户活跃任务上限（pending + running 合计）
   # 达到上限后拒绝提交新任务，返回 429；<=0 或缺省时使用默认值 2
-  # 目的：防止单个用户刷满队列导致其他用户长时间排队
   max_active_per_user: 2
   # worker 并发数：同时执行的任务数（1=串行）
   # 2G 内存服务器建议保持 1；调大后观察任务日志里的“堆内存”，确认余量再逐步加
@@ -55,41 +61,32 @@ ai:
 
   models:
     - provider: "qwen"
-      # 显示名称（仅日志/后台展示用）
       name: "通义千问 Qwen-VL"
       # API Key（留空则该模型不可用，需填写真实 key）
-      api_key: "sk-afc076a48f404baaa4bd1c149861ca5f"
-      # 接口地址（OpenAI 兼容格式的 chat/completions 端点）
+      api_key: ""
       endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
-      # 是否启用（false 时本模型完全不参与选择）
       enabled: true
-      # 失败重试次数（429 限流/5xx/网络错误时指数退避重试：1s/2s/4s…最大 8s）
       max_retries: 3
-      # 单次请求超时（秒，已生效）；视觉分析通常较长，建议 ≥60
       timeout: 60
-      # 优先级（数字越小越优先被选中）
       priority: 5
-      # 能力：read=读图分析 / write=写代码 / both=两者
       capability: "read"
-
 
     - provider: "deepseek"
       name: "DeepSeek V4"
-      api_key: "sk-fbb6a803f2d74638a186a90134ad0983"
+      api_key: ""
       endpoint: "https://api.deepseek.com/chat/completions"
       # 模型名：deepseek-flash（V4.1 Flash）支持图片输入；留空则用代码默认值
       model: "deepseek-flash"
       enabled: true
       max_retries: 3
-      # 代码生成输出长，超时建议 ≥180 秒（已生效）
+      # 代码生成输出长，超时建议 ≥180 秒
       timeout: 180
       priority: 10
       capability: "write"
 
-
     - provider: "chatgpt"
       name: "ChatGPT 4o"
-      api_key: "your_openai_api_key"
+      api_key: ""
       endpoint: "https://api.openai.com/v1/chat/completions"
       enabled: false
       max_retries: 3
@@ -97,21 +94,19 @@ ai:
       priority: 20
       capability: "both"
 
-
     - provider: "codex"
       name: "OpenAI Codex"
-      api_key: "your_openai_api_key"
+      api_key: ""
       endpoint: "https://api.openai.com/v1/completions"
       enabled: false
-      max_retries: 3
+      max_retries: 2
       timeout: 60
       priority: 30
       capability: "write"
 
-
     - provider: "gemini"
       name: "Gemini Pro"
-      api_key: "your_gemini_api_key"
+      api_key: ""
       endpoint: "https://generativelanguage.googleapis.com/v1/models/gemini-pro:generateContent"
       enabled: false
       max_retries: 3
@@ -119,10 +114,9 @@ ai:
       priority: 25
       capability: "both"
 
-
     - provider: "claude"
       name: "Claude 3.5 Sonnet"
-      api_key: "your_anthropic_api_key"
+      api_key: ""
       endpoint: "https://api.anthropic.com/v1/messages"
       enabled: false
       max_retries: 3
@@ -136,13 +130,13 @@ ai:
 # ═══════════════════════════════════════════════════════════════════
 cos:
   # 存储桶名称（格式：桶名-APPID）
-  bucket: "upload-image-1301638170"
+  bucket: ""
   # 存储桶地域（如 ap-guangzhou）
-  region: "ap-guangzhou"
+  region: ""
   # 腾讯云 API 密钥 SecretId（权限：COS 读写）
-  secret_id: "AKIDplYGoIervrnhPtLchaFvRnIi2EPQDq9L"
-  # 腾讯云 API 密钥 SecretKey（切勿提交到公开仓库）
-  secret_key: "1vY0FFzqY1EMIqOp9VgeOvDFguwraJtG"
+  secret_id: ""
+  # 腾讯云 API 密钥 SecretKey
+  secret_key: ""
 
 # ═══════════════════════════════════════════════════════════════════
 #  邮件 SMTP 配置（用于注册验证/密码重置）
@@ -156,11 +150,11 @@ email:
       # 端口：465=SSL 加密（推荐），587=STARTTLS
       port: "465"
       # 发件邮箱账号
-      user: "1842146958@qq.com"
+      user: ""
       # SMTP 授权码（非邮箱登录密码，QQ 邮箱设置中生成）
-      password: "pufwlyvavjefejig"
+      password: ""
       # 发件人显示地址（通常与 user 一致）
-      from: "1842146958@qq.com"
+      from: ""
     163:
       host: "smtp.163.com"
       port: "465"

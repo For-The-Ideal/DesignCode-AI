@@ -139,6 +139,25 @@ install_node || exit 1
 export PATH="$NODE_HOME/bin:$GO_HOME/bin:$PATH"
 node -v; npm -v; go version || { echo "!!! go 未安装"; exit 1; }
 
+# 生产配置已移出仓库（密钥不进公开 git），改由服务器 /etc 下维护。
+# 必须在 step 1 的 git reset 之前迁移：reset 会把仓库里的旧配置文件删掉。
+if [ "$MODE" != "frontend" ]; then
+  step "0.5 生产配置外置（密钥不进仓库）"
+  CONF=/etc/designcode/config.prod.yaml
+  if [ -f "$CONF" ]; then
+    echo "  ok  $CONF"
+  elif [ -f "$ROOT/frontend_api/config.prod.yaml" ]; then
+    mkdir -p /etc/designcode
+    cp "$ROOT/frontend_api/config.prod.yaml" "$CONF"
+    chmod 600 "$CONF"
+    echo "  ok  已从仓库旧文件迁移到 $CONF（原文件将在拉代码时移除）"
+  else
+    echo "!!! 缺少 $CONF，仓库里也没有旧文件可迁移"
+    echo "    从本地传一份：scp config.prod.yaml root@服务器:/etc/designcode/"
+    exit 1
+  fi
+fi
+
 if [ "$NOPULL" = "1" ]; then
   step "1 跳过 git（--no-pull）"
 else
