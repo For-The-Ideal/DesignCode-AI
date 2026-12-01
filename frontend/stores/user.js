@@ -12,6 +12,9 @@ export const useUserStore = defineStore('user', {
     taskCounts: { pending: 0, running: 0, success: 0, failed: 0 },
     // ── 实时进度（SSE task_progress 推送）：{ [task_id]: { progress, status, current_step } }
     taskProgress: {},
+    // ── 执行流水线（SSE task_step 推送 + 详情接口回放）：{ [task_id]: TaskStep[] }
+    // 后端按 step 名去重，前端也按 step 名 upsert，重复推送幂等
+    taskSteps: {},
   }),
 
   actions: {
@@ -66,6 +69,37 @@ export const useUserStore = defineStore('user', {
       }
     },
 
+    // 按 step 名写入/更新一步（SSE task_step 推送，重复推送幂等）
+    patchTaskStep(taskId, step) {
+      if (!taskId || !step?.step) return
+      const list = this.taskSteps[taskId] || []
+      const idx = list.findIndex(s => s.step === step.step)
+      const next = idx >= 0
+        ? list.map((s, i) => (i === idx ? { ...s, ...step } : s))
+        : [...list, step]
+      this.taskSteps = { ...this.taskSteps, [taskId]: next }
+    },
+
+    // 用详情接口的 task_steps 快照对齐流水线（刷新页面/历史回放）。
+    // 与实时推送存在时序竞争（快照可能比 SSE 旧），因此已结算的步骤不回退到
+    // pending/running；快照里没有但实时已到达的步骤（多页子步骤）也保留。
+    setTaskSteps(taskId, steps) {
+      if (!taskId) return
+      if (!Array.isArray(steps) || !steps.length) return
+      const cur = this.taskSteps[taskId] || []
+      const settle = new Map(cur.map(s => [s.step, s]))
+      const merged = steps.map(s => {
+        const prev = settle.get(s.step)
+        const settled = prev && (prev.status === 'done' || prev.status === 'error')
+        const regress = s.status === 'pending' || s.status === 'running'
+        return settled && regress ? prev : s
+      })
+      for (const s of cur) {
+        if (!merged.some(m => m.step === s.step)) merged.push(s)
+      }
+      this.taskSteps = { ...this.taskSteps, [taskId]: merged }
+    },
+
     // ── 用户级 SSE ──
     startUserSSE() {
       const { connectUser } = useSSE()
@@ -78,6 +112,10 @@ export const useUserStore = defineStore('user', {
         // task_progress：中间阶段进度 → 更新对应行
         ({ task_id, status, progress, current_step }) => {
           this.patchTaskRow(task_id, { progress, status, current_step })
+        },
+        // task_step：执行流水线单步快照 → 详情页步骤面板
+        ({ task_id, step }) => {
+          this.patchTaskStep(task_id, step)
         }
       )
     },

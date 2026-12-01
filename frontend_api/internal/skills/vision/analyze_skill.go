@@ -9,6 +9,7 @@ import (
 	"frontend_api/pkg/logger"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // ═══════════════════════════════════════════════
@@ -58,6 +59,7 @@ func (s *Skill) Execute(ctx context.Context, input interface{}) (interface{}, er
 	}
 
 	s.logger.Infof("[VisionAnalyzeSkill] 开始分析设计稿 (%d 张图片)...", len(vi.Images))
+	start := time.Now()
 
 	// 读取分析 prompt
 	promptContent := s.loadPrompt()
@@ -82,10 +84,13 @@ func (s *Skill) Execute(ctx context.Context, input interface{}) (interface{}, er
 
 	resp, err := s.aiClient.Chat(ctx, messages)
 	if err != nil {
+		// 带上耗时：视觉模型单次超时 60s 且会重试，日志里只有耗时能判断
+		// 是第一次就失败，还是超时重试到最后一次（后者说明模型侧一直没响应）
+		s.logger.Errorf("[VisionAnalyzeSkill] AI 分析失败（耗时 %s）: %v", time.Since(start).Round(time.Second), err)
 		return nil, fmt.Errorf("vision: AI 分析失败: %w", err)
 	}
 
-	s.logger.Infof("[VisionAnalyzeSkill] AI 返回: %s", resp)
+	s.logger.Infof("[VisionAnalyzeSkill] AI 返回（耗时 %s，%d 字符）", time.Since(start).Round(time.Second), len(resp))
 
 	// 校验返回的是合法 DSL JSON
 	var dsl model.DSL

@@ -237,7 +237,7 @@ export function useSSE () {
 
   // ═══ 用户级 SSE 连接（长期保活，推送任务状态变更） ═══
 
-  const connectUser = async (onStatusEvent, onProgressEvent) => {
+  const connectUser = async (onStatusEvent, onProgressEvent, onStepEvent) => {
     if (userActive) {
       console.log('[UserSSE] 已有活跃连接，跳过')
       return
@@ -300,6 +300,10 @@ export function useSSE () {
             }
             if (eventType === 'task_progress' && data && onProgressEvent) {
               try { onProgressEvent(JSON.parse(data)) } catch { /* ignore */ }
+            }
+            // task_step：执行流水线单步快照 { task_id, step: TaskStep }
+            if (eventType === 'task_step' && data && onStepEvent) {
+              try { onStepEvent(JSON.parse(data)) } catch { /* ignore */ }
             }
           }
         }

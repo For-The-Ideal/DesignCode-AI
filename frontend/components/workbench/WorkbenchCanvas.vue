@@ -60,10 +60,11 @@ const emptyTitle = computed(() => {
   if (props.error) return '上传失败，请重新上传'
   return props.scene === 'multi' ? '上传多页设计稿' : '上传设计稿'
 })
+// 提前告知两条生成路径的耗时差异：框选走本地构建，不框选要调视觉模型
 const emptyHint = computed(() =>
   props.scene === 'multi'
-    ? `支持一次性上传多张页面设计图（最多 ${props.maxCount} 张），多图需配置页面关联关系`
-    : '上传后可框选区域，填写描述或交由 AI 生成',
+    ? `支持一次性上传多张页面设计图（最多 ${props.maxCount} 张），多图需配置页面关联关系；框选区域可跳过视觉识别`
+    : '框选区域可跳过视觉识别、生成更快；不框选则由视觉模型自动识别页面结构',
 )
 
 function pick() {

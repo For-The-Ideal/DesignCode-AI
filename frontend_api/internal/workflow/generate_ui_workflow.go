@@ -82,20 +82,262 @@ func NewGenerateUIWorkflow(
 	}
 }
 
-// pushProgress 推送进度事件并持久化到 DB（含 task_steps）
+// baseStepName 去掉多页任务步骤名上的 " 1/3" 分页后缀
+func baseStepName(step string) string {
+	if i := strings.Index(step, " "); i > 0 {
+		return step[:i]
+	}
+	return step
+}
+
+// stepLabel 步骤标识 → 中文名（前端流水线面板标题）
+func stepLabel(step string) string {
+	switch baseStepName(step) {
+	case StepDownloadImages:
+		return "图片准备"
+	case StepVisionAnalyzeSkill:
+		return "视觉分析 / DSL 生成"
+	case "FlutterGenerateSkill", "Vue3GenerateSkill", "ReactGenerateSkill", StepGenerate:
+		return "代码生成"
+	case StepConvertPreview:
+		return "HTML 预览转换"
+	case StepSaveResult:
+		return "结果入库"
+	case StepDone:
+		return "执行完成"
+	}
+	return step
+}
+
+// targetDisplay 目标框架的展示名，写进实时动作（如「正在生成 Flutter 代码」）
+func targetDisplay(target string) string {
+	switch target {
+	case "flutter":
+		return "Flutter"
+	case "vue3":
+		return "Vue3"
+	case "react":
+		return "React"
+	}
+	return target
+}
+
+// planSteps 预置完整流水线（全部 pending），让用户一进详情页就能看到全貌。
+// 多页任务执行时会按页展开为带分页后缀的子步骤，追加在后面。
+func planSteps(target string) []model.TaskStep {
+	gen := getGeneratorStepName(target)
+	plan := make([]model.TaskStep, 0, 6)
+	for _, s := range []string{StepDownloadImages, StepVisionAnalyzeSkill, gen, StepConvertPreview, StepSaveResult, StepDone} {
+		plan = append(plan, model.TaskStep{
+			Step:      s,
+			Label:     stepLabel(s),
+			Status:    "pending",
+			Timestamp: time.Now(),
+		})
+	}
+	return plan
+}
+
+// pushStepEvent 推送单步快照：前端按 step 名 upsert，重复推送幂等。
+// 同时走用户级（详情页/列表页）与任务级（任务级 SSE 订阅方）两条通道。
+func (w *GenerateUIWorkflow) pushStepEvent(task *model.Task, step string) {
+	s := task.StepAt(step)
+	if s == nil {
+		return
+	}
+	payload, err := json.Marshal(map[string]interface{}{
+		"task_id": task.ID,
+		"step":    s,
+	})
+	if err != nil {
+		return
+	}
+	w.sseManager.PushUser(fmt.Sprintf("%d", task.UserID), sse.SSEEvent{
+		Event: "task_step",
+		Data:  string(payload),
+	})
+	w.sseManager.Push(task.ID, sse.SSEEvent{
+		Event: "step",
+		Data:  string(payload),
+	})
+}
+
+// finishRunningSteps 结算除 next 之外所有仍在执行的步骤（补耗时、置 done）。
+func (w *GenerateUIWorkflow) finishRunningSteps(task *model.Task, next string, now time.Time) {
+	for i := range task.TaskSteps {
+		s := &task.TaskSteps[i]
+		if s.Status != "running" || s.Step == next {
+			continue
+		}
+		s.Status = "done"
+		s.Activity = "" // 结算后不再有“正在做”的动作，前端改显示 Detail
+		s.FinishedAt = &now
+		if !s.StartedAt.IsZero() {
+			s.DurationMs = now.Sub(s.StartedAt).Milliseconds()
+		}
+		s.Timestamp = now
+		w.pushStepEvent(task, s.Step)
+	}
+}
+
+// noteActivity 记录“这一步此刻正在做什么”并即时推送。
+//
+// 与 Detail（做完后的结果摘要）分工：Activity 描述过程，执行中反复刷新，步骤结算时清空。
+// 它不写预置文案，全部来自当次执行的真实上下文（第几页 / 共几页 /
+// 有无标注节点 / 走了哪条分支），因此用户看到的就是真实执行轨迹。
+func (w *GenerateUIWorkflow) noteActivity(task *model.Task, step, activity string) {
+	if activity == "" {
+		return
+	}
+	s := task.StepAt(step)
+	if s == nil || s.Activity == activity {
+		return
+	}
+	s.Activity = activity
+	s.Timestamp = time.Now()
+	_ = w.taskRepo.UpdateProgressAndSteps(task)
+	w.pushStepEvent(task, step)
+}
+
+// setStepDetail 写入结果摘要（步骤行下方那句灰字）并即时推送。
+func (w *GenerateUIWorkflow) setStepDetail(task *model.Task, step, detail string) {
+	if detail == "" {
+		return
+	}
+	s := task.StepAt(step)
+	if s == nil {
+		return
+	}
+	s.Detail = detail
+	s.Timestamp = time.Now()
+	_ = w.taskRepo.UpdateProgressAndSteps(task)
+	w.pushStepEvent(task, step)
+}
+
+// watchWait 长时间等待外部服务时，定期把“已等待多久”写进 Activity。
+//
+// 视觉分析 / 代码生成这类非流式调用期间没有任何事件，进度心跳又很快封顶，
+// 用户看到的是一个不动的数字，分不清“在等”还是“已经卡死”。这里把等待时长
+// 每几秒推一次，配合客户端超时配置就能看出是在第几次重试。
+// 返回的 stop 会等 goroutine 真正退出后才返回，避免结算后又被写回动作。
+func (w *GenerateUIWorkflow) watchWait(ctx context.Context, task *model.Task, step string, every time.Duration, label func(elapsed time.Duration) string) func() {
+	start := time.Now()
+	done := make(chan struct{})
+	var once sync.Once
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(every)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				w.noteActivity(task, step, label(time.Since(start)))
+			}
+		}
+	}()
+	return func() {
+		once.Do(func() { close(done) })
+		wg.Wait()
+	}
+}
+
+// failStep 把当前步骤标记为失败并记录原因，供错误卡片与步骤面板展示。
+//
+// 失联（看门狗判定）是事后发现的：真实结束时刻是最后一次心跳，直接用 now
+// 结算会把 3 分钟的判定等待也算进耗时（实际跑了 1m17s 会显示成 4m32s）；
+// 同时要保留失联前最后在做什么，否则事后只能看到一句兜底文案。
+func (w *GenerateUIWorkflow) failStep(task *model.Task, err error) {
+	s := task.StepAt(task.CurrentStep)
+	if s == nil {
+		return
+	}
+	now := time.Now()
+	end := now
+	stale := errors.Is(err, staleTaskErr)
+	if stale && task.HeartbeatAt != nil {
+		end = *task.HeartbeatAt
+	}
+
+	// 失败信息链：原因 → 失联前最后动作 → 最后心跳时刻
+	detail := err.Error()
+	if s.Activity != "" {
+		detail += " · 最后动作：" + s.Activity
+	}
+	if stale && task.HeartbeatAt != nil {
+		detail += " · 最后心跳 " + end.Format("15:04:05")
+	}
+
+	s.Status = "error"
+	s.Activity = ""
+	s.Detail = detail
+	s.FinishedAt = &end
+	if !s.StartedAt.IsZero() && end.After(s.StartedAt) {
+		s.DurationMs = end.Sub(s.StartedAt).Milliseconds()
+	}
+	s.Timestamp = now
+	w.pushStepEvent(task, s.Step)
+}
+
+// finishStep 手动结算某步骤（用于 Done 这类终态步骤，后续不再切换阶段）
+func (w *GenerateUIWorkflow) finishStep(task *model.Task, step, status, detail string) {
+	s := task.StepAt(step)
+	if s == nil {
+		return
+	}
+	now := time.Now()
+	s.Status = status
+	s.Activity = ""
+	if detail != "" {
+		s.Detail = detail
+	}
+	s.FinishedAt = &now
+	if !s.StartedAt.IsZero() {
+		s.DurationMs = now.Sub(s.StartedAt).Milliseconds()
+	}
+	s.Timestamp = now
+}
+
+// pushProgress 进入某个步骤：结算上一步、开启当前步、落库并推送。
+//
+// 这是执行流水线的唯一状态驱动点 —— Execute 里每次切换阶段都调用它，
+// 因此 task_steps 始终反映真实进度，前端步骤面板按 Step 名 upsert 即可。
 func (w *GenerateUIWorkflow) pushProgress(task *model.Task, step string, progress int) {
 	w.log.Infof("[Workflow] pushProgress: task=%s step=%s progress=%d", task.ID, step, progress)
-	// 记录步骤到 task_steps 并落库
-	task.AddStep(step, progress, "done")
+	now := time.Now()
+
+	// 1. 结算上一个仍在执行的步骤（含耗时）
+	w.finishRunningSteps(task, step, now)
+
+	// 2. 开启当前步骤。同名步骤重复进入（多页任务的 progressTo 会再次调用
+	// pushProgress 推终点进度）时保留首次的开始时间，避免耗时被清零。
+	s := task.UpsertStep(step, stepLabel(step))
+	if s.Status != "running" || s.StartedAt.IsZero() {
+		s.StartedAt = now
+		s.DurationMs = 0
+	}
+	s.Status = "running"
+	s.Progress = progress
+	s.FinishedAt = nil
+	s.Timestamp = now
+
 	task.Progress = progress
 	task.CurrentStep = step
 	_ = w.taskRepo.UpdateProgressAndSteps(task)
-	// SSE 推送（任务级通道：详情页）
+
+	// 3. 步骤级推送（前端流水线面板）
+	w.pushStepEvent(task, step)
+
+	// 4. 原有的进度推送保持不变（任务列表页依赖）
 	w.sseManager.Push(task.ID, sse.SSEEvent{
 		Event: "progress",
 		Data:  fmt.Sprintf(`{"progress":%d,"step":"%s"}`, progress, step),
 	})
-	// 用户级通道：任务列表页实时进度（零轮询，与 task_status 共用同一条长连接）
 	progPayload, _ := json.Marshal(map[string]interface{}{
 		"task_id":      task.ID,
 		"status":       task.Status,
@@ -268,9 +510,16 @@ func getGeneratorStepName(target string) string {
 func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) error {
 	w.log.Infof("[Workflow] 开始执行任务: %s, target=%s", task.ID, task.Target)
 
-	// ── 0. 更新状态为 running ──
+	// ── 0. 更新状态为 running，并预置完整流水线（全部 pending）──
 	_ = w.taskRepo.UpdateStatus(task.ID, model.TaskStatusRunning)
 	task.Status = model.TaskStatusRunning
+	// 预置流水线：前端一进详情页就能看到后续还有几步，而不是空白
+	task.TaskSteps = planSteps(task.Target)
+	_ = w.taskRepo.UpdateProgressAndSteps(task)
+	// 已订阅的详情页立刻看到完整时间轴（含待执行步骤）
+	for _, s := range task.TaskSteps {
+		w.pushStepEvent(task, s.Step)
+	}
 	w.pushUserStatus(task, model.TaskStatusRunning)
 
 	// ── Step 1: 准备图片（按页下载 + 转 base64）──
@@ -282,6 +531,12 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 	b64ByPage := make(map[string]string, len(pages))
 	for i, img := range pages {
 		w.log.Infof("[Workflow]   页面[%d] %s: %s", i+1, img.PageID, img.URL)
+		// 实时动作：让用户看到正在处理第几页，而不是一个不动的 5%
+		if multiPage {
+			w.noteActivity(task, StepDownloadImages, fmt.Sprintf("正在下载并压缩第 %d/%d 页设计稿", i+1, len(pages)))
+		} else {
+			w.noteActivity(task, StepDownloadImages, "正在下载并压缩设计稿")
+		}
 		if b64, err := urlToBase64(img.URL); err == nil {
 			b64ByPage[img.PageID] = b64
 			w.log.Infof("[Workflow]   页面[%d] base64 转换完成: %d bytes", i+1, len(b64))
@@ -290,6 +545,12 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 		}
 	}
 	w.simulateProgress(ctx, task, StepDownloadImages, 5, 20, 400)
+	// 中间产物：共几页、base64 后的总体积（让用户知道花了多少输入）
+	totalKB := 0
+	for _, b64 := range b64ByPage {
+		totalKB += len(b64) / 1024
+	}
+	w.setStepDetail(task, StepDownloadImages, fmt.Sprintf("%d 页设计稿 · base64 合计 %d KB", len(b64ByPage), totalKB))
 
 	// ── Step 2~4: 逐页生成（DSL → 代码 → 预览）──
 	// 单页任务与旧行为完全等价（走同一条逐页路径）；多页任务每页独立生成，
@@ -318,25 +579,56 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 
 		// ── 2a. DSL：有标注树本地构建，无树对该页图片单独跑 Vision ──
 		w.pushProgress(task, visionStep, segStart)
+		// 先告知这一步走哪条路径（读标注 or 调模型），这是耗时差异的全部原因
+		if len(page.Tree) > 0 {
+			w.noteActivity(task, visionStep,
+				fmt.Sprintf("检测到 %d 个标注节点，正在按结构构建页面 DSL", model.CountNodes(page.Tree)))
+		} else if multiPage {
+			w.noteActivity(task, visionStep,
+				fmt.Sprintf("未检测到标注节点，正在调用视觉模型识别第 %d/%d 页", i+1, total))
+		} else {
+			w.noteActivity(task, visionStep, "未检测到标注节点，正在调用视觉模型识别页面结构")
+		}
 		dsl, ok := BuildPageDSL(page)
+		visionFrom := segStart
 		if ok {
 			w.log.Infof("[Workflow] 页面 %s(%s): 使用结构标注生成 DSL（跳过 Vision）", page.PageID, page.PageName)
 		} else {
 			w.log.Infof("[Workflow] 页面 %s(%s): 无结构标注，回退视觉分析", page.PageID, page.PageName)
+			w.noteActivity(task, visionStep, "已提交视觉模型，正在等待返回页面结构")
+			// 视觉分析是十几秒的阻塞调用，用心跳进度让前端知道“还在跑”而不是卡住了
+			stopTick := w.tickProgress(ctx, task, visionStep, segStart, dslEnd, 1)
+			// 心跳最多推到 dslEnd-1 就封顶，长时间等待时再补一条“已等待 N 秒”，
+			// 等待时长一旦超过客户端超时（当前 60s）就能看出是在超时重试
+			stopWait := w.watchWait(ctx, task, visionStep, 5*time.Second, func(d time.Duration) string {
+				return fmt.Sprintf("正在等待视觉模型返回页面结构（已等待 %d 秒）", int(d.Seconds()))
+			})
 			visionOutput, verr := w.visionSkill.Execute(ctx, vision.Input{Images: []string{page.URL}})
+			stopWait()
+			visionFrom = stopTick()
 			if verr != nil {
 				w.handleError(task, fmt.Errorf("第 %d 页视觉分析失败: %w", i+1, verr))
 				return verr
 			}
 			dsl = visionOutput.(vision.Output).DSL
 		}
-		w.progressTo(ctx, task, visionStep, segStart, dslEnd, multiPage)
+		w.progressTo(ctx, task, visionStep, visionFrom, dslEnd, multiPage)
+		if ok {
+			w.setStepDetail(task, visionStep, fmt.Sprintf("按标注结构构建 · %d 字符", len(dsl)))
+		} else {
+			w.setStepDetail(task, visionStep, fmt.Sprintf("视觉模型识别 · DSL %d 字符", len(dsl)))
+		}
 
 		// 素材地址还原：DSL 交给模型的是短 token，质量检查 / 预览 / 入库都用真实地址
 		resolvedDSL := ResolveAssetTokens(dsl, page.AttachedAssets)
 
 		// ── 3. 代码生成：每页只带自己的图片 ──
 		w.pushProgress(task, pageGenStep, dslEnd)
+		genActivity := fmt.Sprintf("正在生成 %s 代码", targetDisplay(task.Target))
+		if multiPage {
+			genActivity = fmt.Sprintf("正在生成第 %d/%d 页 %s 代码", i+1, total, targetDisplay(task.Target))
+		}
+		w.noteActivity(task, pageGenStep, genActivity)
 		pageImages := make([]string, 0, 1)
 		if b64 := b64ByPage[page.PageID]; b64 != "" {
 			pageImages = append(pageImages, b64)
@@ -353,7 +645,12 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 		// 非流式生成期间没有真实进度：用心跳进度让前端看到“还在跑”。
 		// stopTick 返回最后推送值，真实回填时从它继续，避免进度倒退。
 		stopTick := w.tickProgress(ctx, task, pageGenStep, dslEnd, genEnd, 1)
+		// 生成是 1~3 分钟的阻塞调用，光看百分比不知道是在等还是卡死
+		stopWait := w.watchWait(ctx, task, pageGenStep, 5*time.Second, func(d time.Duration) string {
+			return fmt.Sprintf("%s（已等待 %d 秒）", genActivity, int(d.Seconds()))
+		})
 		genOutput, gerr := genSkill.Execute(ctx, genInput)
+		stopWait()
 		ticked := stopTick()
 		if gerr != nil {
 			w.handleError(task, fmt.Errorf("第 %d 页代码生成失败: %w", i+1, gerr))
@@ -377,6 +674,8 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 			return emptyErr
 		}
 		w.log.Infof("[Workflow] 页面 %s 生成完成, code=%d chars", page.PageID, len(out.Code))
+		w.setStepDetail(task, pageGenStep, fmt.Sprintf("生成完成 · %d 字符 · %d 行",
+			len(out.Code), strings.Count(out.Code, "\n")+1))
 
 		// 确定性质量检查：规则编号与 prompts/*/generate.txt 的硬性规则一一对应。
 		// 只做扫描与标记，不阻断生成（fail 由前端展示，不在这里回滚任务）。
@@ -398,19 +697,30 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 			htmlStep = StepConvertPreview
 			w.pushProgress(task, htmlStep, genEnd)
 		}
+		htmlActivity := "正在把代码转换为 HTML 预览"
+		if multiPage {
+			htmlActivity = fmt.Sprintf("正在把第 %d/%d 页代码转换为 HTML 预览", i+1, total)
+		}
+		w.noteActivity(task, htmlStep, htmlActivity)
 		stopHTML := w.tickProgress(ctx, task, htmlStep, genEnd, segEnd, 1)
+		stopHTMLWait := w.watchWait(ctx, task, htmlStep, 5*time.Second, func(d time.Duration) string {
+			return fmt.Sprintf("%s（已等待 %d 秒）", htmlActivity, int(d.Seconds()))
+		})
 		htmlOutput, herr := w.codeToHtmlSkill.Execute(ctx, code_to_html.Input{
 			SourceCode: out.Code,
 			Framework:  task.Target,
 			DSL:        resolvedDSL,
 			Images:     page.URL,
 		})
+		stopHTMLWait()
 		htmlTicked := stopHTML()
 		previewHTML := out.Preview
 		if herr != nil {
 			w.log.Errorf("[Workflow] 页面 %s 转 HTML 失败: %v（降级用模型自带 preview）", page.PageID, herr)
+			w.setStepDetail(task, htmlStep, "转换失败 · 已降级使用内置预览")
 		} else {
 			previewHTML = htmlOutput.(code_to_html.Output).HTML
+			w.setStepDetail(task, htmlStep, fmt.Sprintf("预览已生成 · HTML %.1f KB", float64(len(previewHTML))/1024))
 		}
 		route := page.Route
 		if route == "" {
@@ -437,6 +747,7 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 	navMap := BuildNavMap(task.PageLinks, pageResults)
 
 	w.pushProgress(task, StepSaveResult, 80)
+	w.noteActivity(task, StepSaveResult, fmt.Sprintf("正在保存 %d 页产物", len(pageResults)))
 	w.log.Infof("[Workflow] step 5/6: 保存结果（%d 页）...", len(pageResults))
 	result := &model.Result{
 		TaskID:           task.ID,
@@ -456,6 +767,13 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 	if err := w.resultRepo.Create(result); err != nil {
 		w.log.Errorf("[Workflow] 保存结果失败: %v", err)
 	}
+	// 中间产物：页数 + 入口页质量检查结论
+	if entry.QualityReport != nil {
+		w.setStepDetail(task, StepSaveResult, fmt.Sprintf("%d 页 · 质量检查 %s（%d/%d）",
+			len(pageResults), entry.QualityReport.Status, entry.QualityReport.Passed, entry.QualityReport.Total))
+	} else {
+		w.setStepDetail(task, StepSaveResult, fmt.Sprintf("%d 页产物已入库", len(pageResults)))
+	}
 
 	// 推送 preview 事件：入口页 HTML（前端生成动画/预览区即时展示）
 	w.sseManager.Push(task.ID, sse.SSEEvent{
@@ -474,10 +792,17 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 	w.simulateProgress(ctx, task, StepSaveResult, 80, 95, 200)
 
 	// ── Step 6: Done ───────────────────────────────
+	// 先把 Done 步骤结算并落库，再广播 success：前端收到 success 会立即回拉详情，
+	// 若此时 DB 里 Done 仍是 pending，回放快照会把面板覆盖回旧值。
+	w.pushProgress(task, StepDone, 100)
+	// Done 是终态：后面不再切换阶段，直接结算
+	w.finishStep(task, StepDone, "done", fmt.Sprintf("共 %d 页 · 产物已入库", len(pageResults)))
+	_ = w.taskRepo.UpdateProgressAndSteps(task)
+	w.pushStepEvent(task, StepDone)
+
 	task.Status = model.TaskStatusSuccess
 	_ = w.taskRepo.UpdateStatus(task.ID, model.TaskStatusSuccess)
 	w.pushUserStatus(task, model.TaskStatusSuccess)
-	w.pushProgress(task, StepDone, 100)
 
 	// 推送 done 事件
 	w.sseManager.Push(task.ID, sse.SSEEvent{
@@ -559,6 +884,9 @@ func (w *GenerateUIWorkflow) handleError(task *model.Task, err error) {
 				})
 		}
 	}
+
+	// 标记失败步骤（记录原因与耗时），步骤面板可以回答“卡在哪一步、为什么”
+	w.failStep(task, err)
 
 	// 更新任务内存状态并落库
 	task.Status = model.TaskStatusFailed

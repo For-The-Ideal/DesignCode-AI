@@ -36,6 +36,7 @@
             :mode="mode"
             :parent-name="parentName"
             :has-nodes="uiStore.hasNodes"
+            :node-count="uiStore.nodeList.length"
             :ai-loading="aiLoading"
             @setMode="setMode"
             @exitChild="exitMode"

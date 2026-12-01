@@ -72,12 +72,54 @@ type PageLink struct {
 	Label      string `json:"label,omitempty"`    // 触发元素描述，如「商品卡片」
 }
 
-// TaskStep 任务执行步骤记录
+// TaskStep 执行流水线中的一环（前端步骤面板的渲染单元）
+//
+// 同一任务内 Step 名称唯一：进入步骤时创建（running），离开时结算耗时与
+// 中间产物摘要（done / error）。前端按 Step 名 upsert，因此重复推送幂等。
 type TaskStep struct {
-	Step      string    `json:"step"`      // 步骤名称,  如 VisionAnalyzeSkill
-	Progress  int       `json:"progress"`  // 该步骤完成时的进度 0-100
-	Status    string    `json:"status"`    // pending | running | done | error
-	Timestamp time.Time `json:"timestamp"` // 记录时间
+	Step       string `json:"step"`             // 步骤标识，如 VisionAnalyzeSkill / FlutterGenerateSkill 1/3
+	Label      string `json:"label"`            // 中文名，如 图片准备 / 代码生成
+	Status     string `json:"status"`           // pending | running | done | error | skipped
+	Progress   int    `json:"progress"`         // 进入该步骤时的总进度 0-100
+	DurationMs int64  `json:"duration_ms"`      // 耗时（毫秒）；running 期间为已耗时
+	Detail     string `json:"detail,omitempty"` // 结果摘要：输出规模 / 降级原因 / 质检结论
+	// Activity 此刻正在做什么（如「正在下载第 2/3 页设计稿」）：执行中由后端实时刷新，
+	// 步骤结算时清空。与 Detail 的分工是「过程 vs 结果」。
+	// 不加 omitempty——清空后仍要输出空串，否则前端按 Step 名合并快照时会留着旧动作。
+	Activity   string     `json:"activity"`
+	StartedAt  time.Time  `json:"started_at"`            // 进入时间
+	FinishedAt *time.Time `json:"finished_at,omitempty"` // 结束时间；running 时为空
+	Timestamp  time.Time  `json:"timestamp"`             // 兼容旧字段：最后一次更新时间
+}
+
+// StepIndex 返回指定步骤在流水线中的下标，不存在时返回 -1
+func (t *Task) StepIndex(step string) int {
+	for i := range t.TaskSteps {
+		if t.TaskSteps[i].Step == step {
+			return i
+		}
+	}
+	return -1
+}
+
+// StepAt 返回指定步骤的指针，不存在时返回 nil
+func (t *Task) StepAt(step string) *TaskStep {
+	if i := t.StepIndex(step); i >= 0 {
+		return &t.TaskSteps[i]
+	}
+	return nil
+}
+
+// UpsertStep 按名称插入或更新步骤，返回该步骤指针（同名只保留一条）
+func (t *Task) UpsertStep(step, label string) *TaskStep {
+	if i := t.StepIndex(step); i >= 0 {
+		if label != "" {
+			t.TaskSteps[i].Label = label
+		}
+		return &t.TaskSteps[i]
+	}
+	t.TaskSteps = append(t.TaskSteps, TaskStep{Step: step, Label: label})
+	return &t.TaskSteps[len(t.TaskSteps)-1]
 }
 
 // Task 生成任务
@@ -268,12 +310,12 @@ func (t *Task) ToTaskListItem() TaskListItem {
 	}
 }
 
-// AddStep 追加执行步骤记录
+// AddStep 按名称写入/更新执行步骤记录（同名步骤只保留一条）
+//
+// progress 为进入该步骤时的总进度；status 取 pending | running | done | error。
 func (t *Task) AddStep(step string, progress int, status string) {
-	t.TaskSteps = append(t.TaskSteps, TaskStep{
-		Step:      step,
-		Progress:  progress,
-		Status:    status,
-		Timestamp: time.Now(),
-	})
+	s := t.UpsertStep(step, "")
+	s.Progress = progress
+	s.Status = status
+	s.Timestamp = time.Now()
 }

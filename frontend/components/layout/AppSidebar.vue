@@ -1,5 +1,5 @@
 <template>
-  <aside class="app-sidebar" :class="{ collapsed: !sidebarOpen }">
+  <aside ref="rootRef" class="app-sidebar" :class="{ collapsed: !sidebarOpen }">
     <!-- 头部：品牌名 + 展开/收起 -->
     <div class="sidebar-head">
       <span v-show="sidebarOpen" class="sidebar-brand">{{ brand }}</span>
@@ -38,23 +38,39 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useScrollMemory } from '~/composables/useScrollMemory'
 
 const props = defineProps({
   brand: { type: String, default: '' },
   navItems: { type: Array, default: () => [] },
   modelValue: { type: Boolean, default: true },
   expandedWidth: { type: String, default: '300px' },
+  // 传入即启用滚动位置记忆，值作为 sessionStorage 的键（不传 = 保持原行为）
+  scrollKey: { type: String, default: '' },
 })
 
 const emit = defineEmits(['update:modelValue', 'navClick'])
 
 const sidebarOpen = ref(props.modelValue)
 
+// 侧栏是唯一滚动容器（内部不再单独约束），离开/重进页面后按 scrollKey 回填
+const rootRef = ref(null)
+const scrollMemory = useScrollMemory(() => props.scrollKey, rootRef)
+onMounted(() => scrollMemory.restore())
+watch(() => props.scrollKey, (key) => { if (key) scrollMemory.restore() })
+
 watch(() => props.modelValue, (val) => {
   sidebarOpen.value = val
 })
+
+// 收起时内容区 v-show 隐藏，scrollHeight 塌陷导致 scrollTop 被浏览器复位；展开后还原
+watch(sidebarOpen, (open) => { if (open) scrollMemory.restore() })
+
+// 插槽内容常常是异步拉来的（如任务列表）：挂载时高度不够会恢复失败，
+// 数据到位后由页面再调一次
+defineExpose({ restoreScroll: () => scrollMemory.restore() })
 
 const toggleSidebar = () => {
   sidebarOpen.value = !sidebarOpen.value

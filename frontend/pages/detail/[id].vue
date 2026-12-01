@@ -1,9 +1,11 @@
 <template>
   <div class="detail-page">
     <AppSidebar
+      ref="appSidebarRef"
       v-model="sidebarOpen"
       brand="任务中心"
       :navItems="navItems"
+      scrollKey="detail-sidebar"
       @navClick="handleNavClick">
       <TasksSidebar
         :tasks="taskList"
@@ -16,7 +18,7 @@
       />
     </AppSidebar>
     
-    <main class="detail-main">
+    <main ref="detailMainRef" class="detail-main">
 
       <!-- ═══ 顶部操作栏 ═══ -->
       <div class="top-bar">
@@ -136,7 +138,8 @@
           </div>
           <div class="content-right">
             <div class="code-card">
-             
+              <!-- 执行流水线：后端每推进一步就实时更新；完成后作为历史回放保留 -->
+              <StepPanel :steps="pipelineSteps" :live="isLive" :progress="task?.progress || 0" />
               <div class="code-body" :class="{ 'code-body--pages': pages.length > 1 }">
                 <!-- 多页：每页一个可折叠代码面板（手风琴：最多展开一页，点已展开项则全部收起） -->
                 <div v-if="pages.length > 1" class="page-code-list">
@@ -190,7 +193,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import AppSidebar from '~/components/layout/AppSidebar.vue'
@@ -198,10 +201,12 @@ import { useMenuListStore } from '~/stores/menuList'
 import { useUserStore } from '~/stores/user'
 import TasksSidebar from '~/components/tasks/TasksSidebar.vue'
 import CodeEditor from '~/components/code/CodeEditor.vue'
+import StepPanel from '~/components/detail/StepPanel.vue'
 import PreviewTemplate from '~/components/previewTempLate/index.vue'
 import { taskApi } from '~/api/task'
 import { ElMessageBox } from 'element-plus'
 import { useCodeStore } from '~/stores/code'
+import { useScrollMemory } from '~/composables/useScrollMemory'
 
 // 复用同一页面实例（按参数切换而非重建），避免换任务时整页 remount 闪烁
 definePageMeta({ key: false })
@@ -210,6 +215,16 @@ const route = useRoute()
 const router = useRouter()
 const sidebarOpen = ref(true)
 const sidebarExpandedId = ref(null)
+
+// ═══ 滚动位置记忆 ═══
+// 页面实例复用（key: false）后 .detail-main 一直存在，换任务时浏览器会保留旧偏移量
+// 或被 clamp；按任务分键记忆，再从列表页进来时回填到离开前的位置
+const detailMainRef = ref(null)
+const appSidebarRef = ref(null)
+const detailScroll = useScrollMemory(
+  () => (route.params.id ? `detail-main:${route.params.id}` : ''),
+  detailMainRef,
+)
 
 const switchTask = (id) => router.push(`/detail/${id}`)
 
@@ -231,6 +246,7 @@ const FW_LABEL = { flutter: 'Flutter', vue3: 'Vue3', react: 'React' }
 const codeLang = (fw) => ({ Flutter: 'dart', React: 'typescript', Vue3: 'html', Vue: 'html' }[fw] || 'dart')
 
 // ═══ 数据（真实接口，非 Mock） ═══
+const userStore = useUserStore()   // 实时进度 + 执行流水线（loadTask 回放也要用，提前到数据层）
 const task = ref(null)         // 当前任务概要（驱动预览/代码渲染）
 const taskDetail = ref(null)   // 生成结果（code + preview + iframeUrl + 多页 pages）
 const activePage = ref(0)      // 预览/质量报告当前展示页下标（多页模式，始终有值）
@@ -246,7 +262,12 @@ const isFailed = computed(() => task.value?.status === 'failed')
 // 拉取任务列表（侧栏）
 async function fetchTaskList() {
   const res = await taskApi.getTaskList()
-  if (res?.code === 200 && Array.isArray(res.data)) taskList.value = res.data
+  if (res?.code === 200 && Array.isArray(res.data)) {
+    taskList.value = res.data
+    // 列表渲染出来后再回填侧栏位置：挂载那一刻列表还是空的，高度不够会被 clamp
+    await nextTick()
+    appSidebarRef.value?.restoreScroll()
+  }
 }
 
 // 拉取单个任务详情：GET /api/v1/task/:id → TaskStatusResponse
@@ -264,6 +285,8 @@ async function loadTask(id, silent = false) {
     if (res.code === 404) { task.value = null; taskDetail.value = null; return }
     const d = res.code === 200 ? res.data : null
     if (!d) return
+    // 执行流水线回放：刷新页面/任务完成后也能看到完整步骤与耗时
+    userStore.setTaskSteps(id, d.task_steps || [])
     task.value = {
       id: d.task_id,
       target: d.target,
@@ -380,16 +403,17 @@ async function writeClipboard(text) {
 const copyPage = (code) => writeClipboard(code)
 
 // 1) watch 路由参数变化：同步侧栏展开项 + 加载新任务（实例复用后统一走此处，不再另设 onBeforeRouteUpdate 以免重复请求）
-watch(() => route.params.id, (id) => {
+watch(() => route.params.id, async (id) => {
   resetFailCheck()
   qcOpen.value = false
   sidebarExpandedId.value = id
-  loadTask(id)
+  // 等新内容渲染完再回填：高度不够时浏览器会把 scrollTop clamp 到 0
+  await loadTask(id)
+  detailScroll.restore()
 })
 
 // ═══ 生成中跟随用户级 SSE：进度实时同步，完成后自动拉取生成结果 ═══
-const userStore = useUserStore()
-const { taskProgress } = storeToRefs(userStore)
+const { taskProgress, taskSteps } = storeToRefs(userStore)
 watch(taskProgress, (map) => {
   const live = map?.[route.params.id]
   if (!live || !task.value) return
@@ -403,6 +427,10 @@ watch(taskProgress, (map) => {
   // failed 不直接采信：回查 DB，仍失败才展示
   if (live.status === 'failed') scheduleFailCheck()
 }, { immediate: true })
+
+// 执行流水线：SSE task_step 实时推送与详情接口回放都写进同一份 store 数据，
+// 面板不区分数据来源，只在生成态自动展开
+const pipelineSteps = computed(() => taskSteps.value?.[route.params.id] || [])
 
 // ═══ 重新生成：任务详情回填工作台后跳转单图/多图 ═══
 // 恢复会整桶替换目标模式的数据，工作台已有未提交内容时需要用户确认
@@ -444,11 +472,12 @@ const downloadCode = () => {
   URL.revokeObjectURL(url)
 }
 
-// 初始加载：侧栏列表 + 当前详情
-onMounted(() => {
+// 初始加载：侧栏列表 + 当前详情；详情渲染完成后回填上次浏览位置
+onMounted(async () => {
   sidebarExpandedId.value = route.params.id
   fetchTaskList()
-  loadTask(route.params.id)
+  await loadTask(route.params.id)
+  detailScroll.restore()
 })
 </script>
 

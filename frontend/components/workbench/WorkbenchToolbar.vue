@@ -18,6 +18,17 @@
       </span>
     </div>
 
+    <!-- 标注状态提示：告诉用户框选与否对生成链路的实际影响 -->
+    <span
+      v-if="mode !== 'child'"
+      class="tb-hint"
+      :class="nodeCount > 0 ? 'tb-hint--ok' : 'tb-hint--bare'"
+      :title="hintText"
+    >
+      <i class="fas" :class="nodeCount > 0 ? 'fa-circle-check' : 'fa-circle-info'"></i>
+      <span class="tb-hint-text">{{ hintText }}</span>
+    </span>
+
     <div class="tb-right">
       <!-- 唯一的确认动作：校验节点 → AI 回填描述 → 保存标注 -->
       <button
@@ -35,14 +46,22 @@
 </template>
 
 <script setup>
-defineProps({
+import { computed } from 'vue'
+
+const props = defineProps({
   // draw | select | child
   mode: { type: String, default: 'draw' },
   parentName: { type: String, default: '' },
   hasNodes: { type: Boolean, default: false },
+  nodeCount: { type: Number, default: 0 },
   aiLoading: { type: Boolean, default: false },
 })
 const emit = defineEmits(['setMode', 'exitChild', 'ai'])
+
+// 框选与不框选走的是两条不同的生成路径，耗时差十几秒，用户需要知道为什么
+const hintText = computed(() => props.nodeCount > 0
+  ? `已标注 ${props.nodeCount} 个区域 · 生成时按标注结构直接构建，跳过视觉识别，约快十几秒`
+  : '未框选区域时，将由视觉模型自动识别页面结构，约多花十几秒')
 </script>
 
 <style scoped>
@@ -103,6 +122,27 @@ const emit = defineEmits(['setMode', 'exitChild', 'ai'])
 .link-btn:hover { text-decoration: underline; }
 
 .tb-right { display: flex; align-items: center; gap: 10px; }
+
+/* 标注状态提示：夹在模式切换与 AI 描述之间，空间不够时省略号截断（title 仍有全文） */
+.tb-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.tb-hint i { flex-shrink: 0; font-size: 10px; }
+.tb-hint-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-hint--ok { color: rgba(34, 211, 238, 0.72); }
+.tb-hint--bare { color: rgba(255, 207, 77, 0.68); }
+
 .tb-btn {
   display: inline-flex;
   align-items: center;
@@ -142,5 +182,6 @@ const emit = defineEmits(['setMode', 'exitChild', 'ai'])
   animation: tb-sweep 1.1s linear infinite;
   pointer-events: none;
 }
+
 @keyframes tb-sweep { to { transform: translateX(100%); } }
 </style>

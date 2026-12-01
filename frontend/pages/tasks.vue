@@ -10,7 +10,7 @@
       <TasksStatusOverview :statusList="statusList" />
     </AppSidebar>
 
-    <main class="task-main">
+    <main ref="taskMainRef" class="task-main">
       <!-- ═══ 页面头 ═══ -->
       <div class="page-top">
         <div class="top-left">
@@ -37,7 +37,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -50,13 +50,26 @@ import { useConfigStore } from '~/stores/config'
 import { storeToRefs } from 'pinia'
 import { useUserStore } from '~/stores/user'
 import { taskApi } from '~/api/task'
+import { useScrollMemory } from '~/composables/useScrollMemory'
 const router = useRouter()
 const route = useRoute()
 const sidebarOpen = ref(true)
+
+// 列表页滚动位置：点进详情再返回时回到离开前的位置（页面切走会卸载，必须自己记）
+// .tasks-page 的 height:100% 依赖父级（父级高度 auto），实际是整页 window 滚动；
+// 同时保留元素级记忆，布局改成内部滚动时也不会丢
+const taskMainRef = ref(null)
+const pageScroll = useScrollMemory('tasks-page', typeof window === 'undefined' ? null : window)
+const taskScroll = useScrollMemory('tasks-main', taskMainRef)
 const userStore = useUserStore()
 const { taskCounts, taskProgress } = storeToRefs(userStore)
 const configStore = useConfigStore()
-onMounted(() => configStore.load())
+onMounted(() => {
+  configStore.load()
+  // 列表数据在挂载前已就绪时（SSR 水合/缓存）直接回填
+  taskScroll.restore()
+  pageScroll.restore()
+})
 
 // ═══ 状态列表 ═══
 // 状态枚举键为固定领域常量（与后端 Status* / 概览 dot--{key} 对齐），行不依赖字典；
@@ -139,6 +152,10 @@ const fetchTasks = async () => {
     // 静默
   } finally {
     loading.value = false
+    // 卡片渲染出高度后才能回填：挂载瞬间列表还是空的，位置会被 clamp
+    await nextTick()
+    taskScroll.restore()
+    pageScroll.restore()
   }
 }
 
