@@ -90,6 +90,11 @@ type TaskStep struct {
 	StartedAt  time.Time  `json:"started_at"`            // 进入时间
 	FinishedAt *time.Time `json:"finished_at,omitempty"` // 结束时间；running 时为空
 	Timestamp  time.Time  `json:"timestamp"`             // 兼容旧字段：最后一次更新时间
+
+	// 所属页面（多页任务按页展开子步骤时填充）：同名步骤靠这两项区分，
+	// 报错时也能直接看出卡在第几页哪一页
+	PageIndex int    `json:"page_index,omitempty"` // 页码 1-N；非分页步骤为空
+	PageName  string `json:"page_name,omitempty"`  // 所属页面名，如「商品列表」
 }
 
 // StepIndex 返回指定步骤在流水线中的下标，不存在时返回 -1

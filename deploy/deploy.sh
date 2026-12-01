@@ -161,7 +161,7 @@ fi
 if [ "$NOPULL" = "1" ]; then
   step "1 跳过 git（--no-pull）"
 else
-  step "1 拉取代码（服务器不做任何手工改动）"
+  step "1 拉取github代码（服务器不做任何手工改动）"
   git fetch origin main && git reset --hard origin/main || { echo "!!! git 失败"; exit 1; }
   git log --oneline -1
 fi

@@ -123,18 +123,46 @@ func targetDisplay(target string) string {
 }
 
 // planSteps 预置完整流水线（全部 pending），让用户一进详情页就能看到全貌。
-// 多页任务执行时会按页展开为带分页后缀的子步骤，追加在后面。
-func planSteps(target string) []model.TaskStep {
+//
+// 多页任务按页展开：step 名带 " 1/3" 后缀，与执行时 pushProgress 推送的名字完全一致。
+// 否则预置的无后缀步骤会和真实步骤按不同的 Step 名各存一条——界面上同一步骤出现
+// 两次，其中一条永远停在 pending。同时把页码/页面名写进 TaskStep，同名步骤靠它区分。
+func planSteps(target string, images []model.ImageItem) []model.TaskStep {
 	gen := getGeneratorStepName(target)
+	pages := OrderedPages(images)
+	now := time.Now()
 	plan := make([]model.TaskStep, 0, 6)
-	for _, s := range []string{StepDownloadImages, StepVisionAnalyzeSkill, gen, StepConvertPreview, StepSaveResult, StepDone} {
+
+	add := func(step string, pageIndex int, pageName string) {
 		plan = append(plan, model.TaskStep{
-			Step:      s,
-			Label:     stepLabel(s),
+			Step:      step,
+			Label:     stepLabel(step),
 			Status:    "pending",
-			Timestamp: time.Now(),
+			PageIndex: pageIndex,
+			PageName:  pageName,
+			Timestamp: now,
 		})
 	}
+
+	add(StepDownloadImages, 0, "")
+	if len(pages) > 1 {
+		for i, p := range pages {
+			suffix := fmt.Sprintf(" %d/%d", i+1, len(pages))
+			name := p.PageName
+			if name == "" {
+				name = p.Title
+			}
+			add(StepVisionAnalyzeSkill+suffix, i+1, name)
+			add(gen+suffix, i+1, name)
+		}
+	} else {
+		// 单页任务保持原有序列（多一次独立的 HTML 预览转换）
+		add(StepVisionAnalyzeSkill, 0, "")
+		add(gen, 0, "")
+		add(StepConvertPreview, 0, "")
+	}
+	add(StepSaveResult, 0, "")
+	add(StepDone, 0, "")
 	return plan
 }
 
@@ -514,7 +542,7 @@ func (w *GenerateUIWorkflow) Execute(ctx context.Context, task *model.Task) erro
 	_ = w.taskRepo.UpdateStatus(task.ID, model.TaskStatusRunning)
 	task.Status = model.TaskStatusRunning
 	// 预置流水线：前端一进详情页就能看到后续还有几步，而不是空白
-	task.TaskSteps = planSteps(task.Target)
+	task.TaskSteps = planSteps(task.Target, task.Images)
 	_ = w.taskRepo.UpdateProgressAndSteps(task)
 	// 已订阅的详情页立刻看到完整时间轴（含待执行步骤）
 	for _, s := range task.TaskSteps {

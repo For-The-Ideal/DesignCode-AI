@@ -24,6 +24,16 @@
           <div class="sp-row">
             <span class="sp-idx">{{ String(i + 1).padStart(2, '0') }}</span>
             <span class="sp-label">{{ labelOf(s) }}</span>
+            <!-- 多页任务：标明这条属于哪一页。同名的「视觉分析 / 代码生成」
+                 各有好几条，靠这个徽章区分；失败时直接能看出卡在第几页 -->
+            <span
+              v-if="s.page"
+              class="sp-page"
+              :title="`第 ${s.page.index}/${s.page.total} 页${s.page.name ? ' · ' + s.page.name : ''}`"
+            >
+              <span class="sp-page-no">第 {{ s.page.index }}/{{ s.page.total }} 页</span>
+              <span v-if="s.page.name" class="sp-page-name">{{ s.page.name }}</span>
+            </span>
             <span v-if="s.status === 'running'" class="sp-badge sp-badge--run">执行中</span>
             <span v-else-if="s.status === 'error'" class="sp-badge sp-badge--err">失败</span>
             <span v-else-if="s.status === 'skipped'" class="sp-badge sp-badge--skip">跳过</span>
@@ -92,9 +102,45 @@ const PENDING_PLAN = [
   { step: 'SaveResult', label: '结果入库' },
   { step: 'Done', label: '执行完成' },
 ]
+
+// 多页任务的 step 名带 " 1/3" 后缀（后端按页展开子步骤），这里解析出所属页面：
+// 新任务直接读 page_index / page_name；升级前入库的旧任务没有这两个字段，
+// 从 step 名后缀兜底。解析不到页信息的就是全局步骤（图片准备 / 结果入库）。
+const PAGE_SUFFIX = / (\d+)\/(\d+)$/
+// 每页重复执行的阶段（多页时这些步骤一定带 " N/M" 后缀）
+const PER_PAGE_BASES = new Set([
+  'VisionAnalyzeSkill',
+  'FlutterGenerateSkill',
+  'Vue3GenerateSkill',
+  'ReactGenerateSkill',
+  'GenerateSkill',
+  'CodeToHtmlSkill',
+])
+function pageMeta (s) {
+  if (s.page_index) return { index: s.page_index, total: 0, name: s.page_name || '' }
+  const m = PAGE_SUFFIX.exec(s.step || '')
+  return m ? { index: Number(m[1]), total: Number(m[2]), name: '' } : null
+}
 const displaySteps = computed(() => {
-  if (props.steps.length) return props.steps
-  return props.live ? PENDING_PLAN.map(s => ({ ...s, status: 'pending' })) : []
+  const raw = props.steps.length
+    ? props.steps
+    : (props.live ? PENDING_PLAN.map(s => ({ ...s, status: 'pending' })) : [])
+  if (!raw.length) return raw
+
+  // 存量任务兼容：升级前预置的是无后缀步骤，多页执行推送的是带 " 1/3" 后缀的版本。
+  // 后端按 step 名精确 upsert，两条各存一份，无后缀那条永远停在 pending 上——
+  // 界面上就会出现两个「视觉分析」，一个完成一个等待。这里把这类僵尸行摘掉。
+  // 只对 pending 生效：万一后台真的推了无后缀的同名步骤（单/多页策略调整），
+  // 一旦它开始执行（running/done/error）就会重新显示出来。
+  const multiPage = raw.some(s => PAGE_SUFFIX.test(s.step || ''))
+  const list = multiPage
+    ? raw.filter(s => s.status !== 'pending' || !PER_PAGE_BASES.has(s.step || ''))
+    : raw
+
+  const metas = list.map(pageMeta)
+  // 总页数：step 名后缀里的 M 最可靠；只有页码的新任务取最大页码
+  const total = metas.reduce((max, p) => (p ? Math.max(max, p.total || p.index) : max), 0)
+  return list.map((s, i) => (metas[i] ? { ...s, page: { ...metas[i], total: metas[i].total || total } } : s))
 })
 
 const toggle = () => { open.value = !open.value }
@@ -294,6 +340,7 @@ function fmtDuration (ms) {
   font-variant-numeric: tabular-nums;
 }
 .sp-label {
+  min-width: 0;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.72);
   white-space: nowrap;
@@ -303,6 +350,41 @@ function fmtDuration (ms) {
 .sp-item--pending .sp-label { color: rgba(255, 255, 255, 0.3); }
 .sp-item--running .sp-label { color: #22d3ee; }
 .sp-item--error .sp-label { color: #ff5a6c; }
+
+/* 所属页面徽章（多页任务）：第 1/3 页 · 商品列表 */
+.sp-page {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 9px;
+  line-height: 15px;
+  color: rgba(255, 255, 255, 0.42);
+  white-space: nowrap;
+}
+.sp-page-no { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.sp-page-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sp-page-name::before { content: '·'; margin-right: 4px; opacity: 0.6; }
+.sp-item--pending .sp-page { opacity: 0.55; }
+.sp-item--running .sp-page {
+  border-color: rgba(34, 211, 238, 0.24);
+  background: rgba(34, 211, 238, 0.1);
+  color: #22d3ee;
+}
+.sp-item--error .sp-page {
+  border-color: rgba(255, 90, 108, 0.32);
+  background: rgba(255, 90, 108, 0.12);
+  color: #ff5a6c;
+}
 
 .sp-badge {
   padding: 0 6px;
